@@ -1,12 +1,13 @@
 from fastapi import APIRouter, HTTPException, status
-from datetime import datetime
-from pymongo.errors import PyMongoError
+from datetime import datetime, timezone
+from pymongo.errors import PyMongoError, DuplicateKeyError
 
 from app.database import get_db
 from app.schemas import UserRegister, UserLogin, TokenResponse
 from app.utils.auth import hash_password, verify_password, create_access_token
 
 router = APIRouter()
+
 
 @router.post("/register", response_model=TokenResponse, status_code=status.HTTP_201_CREATED)
 async def register(data: UserRegister):
@@ -22,11 +23,15 @@ async def register(data: UserRegister):
             "username": data.username,
             "email": data.email,
             "password": hash_password(data.password),
-            "created_at": datetime.utcnow()
+            "created_at": datetime.now(timezone.utc),
         }
         result = await db.users.insert_one(user_doc)
         token = create_access_token({"sub": str(result.inserted_id)})
         return TokenResponse(access_token=token, username=data.username)
+    except HTTPException:
+        raise
+    except DuplicateKeyError:
+        raise HTTPException(status_code=400, detail="Email or username already exists")
     except ValueError as exc:
         raise HTTPException(status_code=500, detail="Password hashing failed") from exc
     except PyMongoError as exc:
@@ -34,6 +39,7 @@ async def register(data: UserRegister):
             status_code=503,
             detail="Database is unavailable. Please try again shortly.",
         ) from exc
+
 
 @router.post("/login", response_model=TokenResponse)
 async def login(data: UserLogin):
@@ -46,6 +52,8 @@ async def login(data: UserLogin):
 
         token = create_access_token({"sub": str(user["_id"])})
         return TokenResponse(access_token=token, username=user["username"])
+    except HTTPException:
+        raise
     except ValueError as exc:
         raise HTTPException(status_code=500, detail="Password verification failed") from exc
     except PyMongoError as exc:

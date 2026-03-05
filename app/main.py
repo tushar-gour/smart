@@ -1,4 +1,5 @@
 from pathlib import Path
+from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
@@ -14,10 +15,21 @@ BASE_DIR = Path(__file__).resolve().parent.parent
 STATIC_DIR = BASE_DIR / "static"
 TEMPLATES_DIR = BASE_DIR / "templates"
 
+
+@asynccontextmanager
+async def lifespan(application: FastAPI):
+    # Startup
+    await connect_db()
+    yield
+    # Shutdown
+    await close_db()
+
+
 app = FastAPI(
     title="Smart Task Board API",
     description="A task management API with JWT authentication and activity logs",
-    version="1.0.0"
+    version="1.0.0",
+    lifespan=lifespan,
 )
 
 app.add_middleware(
@@ -36,13 +48,6 @@ app.include_router(auth.router, prefix="/api/auth", tags=["Authentication"])
 app.include_router(tasks.router, prefix="/api/tasks", tags=["Tasks"])
 app.include_router(logs.router, prefix="/api/logs", tags=["Activity Logs"])
 
-@app.on_event("startup")
-async def startup():
-    await connect_db()
-
-@app.on_event("shutdown")
-async def shutdown():
-    await close_db()
 
 @app.get("/", include_in_schema=False)
 async def home(request: Request):

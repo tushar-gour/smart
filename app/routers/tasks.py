@@ -1,6 +1,8 @@
 from fastapi import APIRouter, HTTPException, Depends, status
-from datetime import datetime
+from datetime import datetime, timezone
 from bson import ObjectId
+from pymongo.errors import PyMongoError
+
 from app.database import get_db
 from app.schemas import TaskCreate, TaskStatusUpdate, TaskResponse, TaskStatus
 from app.utils.auth import get_current_user
@@ -30,7 +32,7 @@ def task_to_response(task: dict) -> TaskResponse:
 @router.post("/", response_model=TaskResponse, status_code=status.HTTP_201_CREATED)
 async def create_task(data: TaskCreate, current_user: dict = Depends(get_current_user)):
     db = get_db()
-    now = datetime.utcnow()
+    now = datetime.now(timezone.utc)
     task_doc = {
         "title": data.title,
         "description": data.description,
@@ -38,26 +40,32 @@ async def create_task(data: TaskCreate, current_user: dict = Depends(get_current
         "due_date": data.due_date,
         "owner_id": str(current_user["_id"]),
         "created_at": now,
-        "updated_at": now
+        "updated_at": now,
     }
-    result = await db.tasks.insert_one(task_doc)
-    task_doc["_id"] = result.inserted_id
+    try:
+        result = await db.tasks.insert_one(task_doc)
+        task_doc["_id"] = result.inserted_id
 
-    await log_activity(
-        task_id=str(result.inserted_id),
-        task_title=data.title,
-        action="CREATED",
-        detail=f"Task '{data.title}' created with status 'todo'",
-        performed_by=current_user["username"]
-    )
-    return task_to_response(task_doc)
+        await log_activity(
+            task_id=str(result.inserted_id),
+            task_title=data.title,
+            action="CREATED",
+            detail=f"Task '{data.title}' created with status 'todo'",
+            performed_by=current_user["username"],
+        )
+        return task_to_response(task_doc)
+    except PyMongoError as exc:
+        raise HTTPException(status_code=503, detail="Database error") from exc
 
 @router.get("/", response_model=list[TaskResponse])
 async def get_tasks(current_user: dict = Depends(get_current_user)):
     db = get_db()
-    cursor = db.tasks.find({"owner_id": str(current_user["_id"])}).sort("created_at", -1)
-    tasks = await cursor.to_list(length=100)
-    return [task_to_response(t) for t in tasks]
+    try:
+        cursor = db.tasks.find({"owner_id": str(current_user["_id"])}).sort("created_at", -1)
+        tasks = await cursor.to_list(length=100)
+        return [task_to_response(t) for t in tasks]
+    except PyMongoError as exc:
+        raise HTTPException(status_code=503, detail="Database error") from exc
 
 @router.get("/{task_id}", response_model=TaskResponse)
 async def get_task(task_id: str, current_user: dict = Depends(get_current_user)):
@@ -67,10 +75,14 @@ async def get_task(task_id: str, current_user: dict = Depends(get_current_user))
     except Exception:
         raise HTTPException(status_code=400, detail="Invalid task ID")
 
-    task = await db.tasks.find_one({"_id": oid, "owner_id": str(current_user["_id"])})
+    try:
+        task = await db.tasks.find_one({"_id": oid, "owner_id": str(current_user["_id"])})
+    except PyMongoError as exc:
+        raise HTTPException(status_code=503, detail="Database error") from exc
     if not task:
         raise HTTPException(status_code=404, detail="Task not found")
     return task_to_response(task)
+
 
 @router.patch("/{task_id}/status", response_model=TaskResponse)
 async def update_task_status(
@@ -105,19 +117,22 @@ async def update_task_status(
                    f"Only allowed next status is '{allowed_next}'."
         )
 
-    now = datetime.utcnow()
-    await db.tasks.update_one(
-        {"_id": oid},
-        {"$set": {"status": new_status, "updated_at": now}}
-    )
+    now = datetime.now(timezone.utc)
+    try:
+        await db.tasks.update_one(
+            {"_id": oid},
+            {"$set": {"status": new_status, "updated_at": now}},
+        )
 
-    await log_activity(
-        task_id=task_id,
-        task_title=task["title"],
-        action="STATUS_UPDATED",
-        detail=f"Status changed from '{current_status}' to '{new_status}'",
-        performed_by=current_user["username"]
-    )
+        await log_activity(
+            task_id=task_id,
+            task_title=task["title"],
+            action="STATUS_UPDATED",
+            detail=f"Status changed from '{current_status}' to '{new_status}'",
+            performed_by=current_user["username"],
+        )
+    except PyMongoError as exc:
+        raise HTTPException(status_code=503, detail="Database error") from exc
 
     task["status"] = new_status
     task["updated_at"] = now
@@ -131,15 +146,21 @@ async def delete_task(task_id: str, current_user: dict = Depends(get_current_use
     except Exception:
         raise HTTPException(status_code=400, detail="Invalid task ID")
 
-    task = await db.tasks.find_one({"_id": oid, "owner_id": str(current_user["_id"])})
+    try:
+        task = await db.tasks.find_one({"_id": oid, "owner_id": str(current_user["_id"])})
+    except PyMongoError as exc:
+        raise HTTPException(status_code=503, detail="Database error") from exc
     if not task:
         raise HTTPException(status_code=404, detail="Task not found")
 
-    await db.tasks.delete_one({"_id": oid})
-    await log_activity(
-        task_id=task_id,
-        task_title=task["title"],
-        action="DELETED",
-        detail=f"Task '{task['title']}' was deleted",
-        performed_by=current_user["username"]
-    )
+    try:
+        await db.tasks.delete_one({"_id": oid})
+        await log_activity(
+            task_id=task_id,
+            task_title=task["title"],
+            action="DELETED",
+            detail=f"Task '{task['title']}' was deleted",
+            performed_by=current_user["username"],
+        )
+    except PyMongoError as exc:
+        raise HTTPException(status_code=503, detail="Database error") from exc

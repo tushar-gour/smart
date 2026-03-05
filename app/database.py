@@ -23,6 +23,15 @@ async def connect_db():
         ) from exc
 
     db = client[DB_NAME]
+
+    # Create indexes for performance
+    await db.users.create_index("email", unique=True)
+    await db.users.create_index("username", unique=True)
+    await db.tasks.create_index("owner_id")
+    await db.activity_logs.create_index("task_id")
+    await db.activity_logs.create_index("performed_by")
+    await db.activity_logs.create_index("created_at")
+
     print(f"Connected to MongoDB: {DB_NAME}")
 
 
