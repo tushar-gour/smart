@@ -1,3 +1,4 @@
+import certifi
 import motor.motor_asyncio
 from decouple import config
 from fastapi import HTTPException, status
@@ -12,15 +13,20 @@ db = None
 
 async def connect_db():
     global client, db
-    client = motor.motor_asyncio.AsyncIOMotorClient(MONGODB_URL)
+    # Use certifi CA bundle for SSL — fixes TLS errors on Vercel / serverless
+    client = motor.motor_asyncio.AsyncIOMotorClient(
+        MONGODB_URL,
+        tlsCAFile=certifi.where(),
+        serverSelectionTimeoutMS=10000,
+        connectTimeoutMS=10000,
+    )
     try:
         await client.admin.command("ping")
     except PyMongoError as exc:
+        print(f"WARNING: MongoDB connection failed: {exc}")
         client = None
         db = None
-        raise RuntimeError(
-            "Could not connect to MongoDB. Check MONGODB_URL and network access."
-        ) from exc
+        return  # Don't crash — let the app start; endpoints will return 503
 
     db = client[DB_NAME]
 

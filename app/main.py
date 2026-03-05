@@ -55,7 +55,12 @@ async def home(request: Request):
 
 @app.get("/health")
 async def health():
-    return {"status": "ok", "message": "Smart Task Board API is running"}
+    from app.database import db
+    return {
+        "status": "ok" if db is not None else "degraded",
+        "message": "Smart Task Board API is running",
+        "database": "connected" if db is not None else "unavailable",
+    }
 
 
 @app.exception_handler(PyMongoError)
